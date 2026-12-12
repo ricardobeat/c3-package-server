@@ -1,13 +1,6 @@
-// A small key/value store with expiry, for what the registry remembers between requests: answers
-// it got from GitHub, repositories that aren't C3 libraries, and the visitors already counted.
-//
-// Entries live in bunny's edge Cache API (https://bunny.net/docs/scripting/cache/index.md), which
-// every copy of the script in a region shares, with a copy in this isolate's memory in front of
-// it. The Cache API keys entries by URL on the requesting host, so `origin` (the request's) is
-// part of every call. Where there is no Cache API (Node, in tests), memory is all there is.
-//
-// The pull zone's "Cache expiration time" must respect the origin's Cache-Control: with "do not
-// cache", put() stores nothing, and the store is only as good as one isolate's memory.
+// Key/value store with TTL backed by Bunny's edge Cache API and an in-memory L1 cache.
+// Cache API keys by URL on the requesting host, so `origin` is passed to every call.
+// Falls back to memory-only when Cache API is unavailable (e.g. Node tests).
 
 const CACHE_NAME = "c3-registry:v1";
 const MEMORY_MAX = 20000;

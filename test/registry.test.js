@@ -68,3 +68,20 @@ test("counting: once per IP and library, written in one batch", async () => {
 	const fetches = Object.fromEntries(batches[0].map(([library, , , n]) => [library, n]));
 	assert.deepEqual(fetches, { "ricardobeat/drie": 2, "floooh/sokol-c3/sokol.c3l": 1 });
 });
+
+import { list_versions } from "../src/registry.js";
+
+test("versions: tags, branches, then commits by sha, each its commit's .c3l", () => {
+	const sha = (c) => c.repeat(40);
+	const v = list_versions(
+		"https://r/github.com/o/lib",
+		[{ name: "v1.0.0", commit: { sha: sha("a") } }],
+		[{ name: "main", commit: { sha: sha("b") } }],
+		[{ sha: sha("b"), commit: { committer: { date: "2026-11-01T00:00:00Z" } } }, { sha: sha("c"), commit: {} }],
+		"2026-11-02T00:00:00Z",
+	);
+	assert.deepEqual(Object.keys(v), ["v1.0.0", "main", sha("b"), sha("c")]);
+	assert.equal(v[sha("b")].url, `https://r/github.com/o/lib/c3l/${sha("b")}.c3l`);
+	assert.equal(v[sha("b")].published, "2026-11-01T00:00:00Z");
+	assert.equal(v[sha("c")].published, "2026-11-02T00:00:00Z");
+});

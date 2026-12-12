@@ -1,32 +1,15 @@
-// A C3 library registry (the protocol of `c3c fetch` and `c3c project fetch`) in front of GitHub.
-// The registry URL always names where a library comes from:
+// C3 library registry in front of GitHub for `c3c fetch` / `c3c project fetch`.
 //
-//     "https://<this host>/github.com:<owner>/<repo>@<tag or branch>"
-//         the repository <owner>/<repo>, which is the library <repo>
-//     "https://<this host>/github.com/<owner>/<repo>:<owner>/<name>@<tag or branch>"
-//         the library <name> in the repository <owner>/<repo>: its manifest.json at the root, or
-//         else in the folder <name>.c3l/ (as in floooh/sokol-c3)
-//     "https://<this host>/github.com/<owner>/<repo>/<folder>:<owner>/<name>@<tag or branch>"
-//         the library in that folder
+// Supported URL forms:
+//   https://<host>/github.com:<owner>/<repo>@<ref>
+//   https://<host>/github.com/<owner>/<repo>[/<folder>]:<owner>/<name>@<ref>
 //
-// c3c takes everything before the last ':' as the registry, and checks <name> against the
-// manifest's "provides". A library's versions are its repository's tags and branches.
-//
-// What c3c asks for, under /github.com/<owner>/<repo>[/<folder>...] (or /github.com for the first
-// form, which names the repository in the route):
-//   GET .../info/<owner>/<name>     the library and its versions; each version's url is the .c3l
-//                                   of the commit the tag or branch points at
-//   GET .../c3l/<sha>.c3l           that .c3l: the library's folder at that commit, as GitHub
-//                                   archives it (files marked export-ignore in .gitattributes are
-//                                   left out), without dotfiles or symlinks, zipped the same way
-//                                   every time, so its sha256 can be pinned; it never changes
-//   GET .../download/<owner>/<name>@<version>   redirects to the .c3l of that version (c3c's
-//                                   default when a version has no url)
-//   GET /github.com/index.json      the libraries fetched so far that c3c can fetch by name from
-//                                   https://<this host>/github.com (the github.com:<owner>/<repo>
-//                                   form), for c3c fetch-list and c3c fetch <name>
-//   GET /index.json                 every library fetched so far (c3c fetch-list --fetch-url
-//                                   https://<this host>), with the source as its name
+// Endpoints:
+//   GET .../info/<owner>/<name>               library metadata & versions
+//   GET .../c3l/<sha>.c3l                     deterministic .c3l zip for commit
+//   GET .../download/<owner>/<name>@<version> redirects to version's .c3l
+//   GET /github.com/index.json                packages fetchable via /github.com
+//   GET /index.json                           all fetched packages
 
 import { unzipSync, zipSync } from "fflate";
 import * as store from "./store.js";
@@ -34,12 +17,10 @@ import * as store from "./store.js";
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/; // a GitHub owner or repository
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9_.+-]*$/; // what c3c accepts as a version
 const SHA = /^[0-9a-f]{40}$/;
-// Every file's time in the zip: 1980-01-01 00:00, the earliest a zip can hold. fflate writes it in
-// the machine's time zone, so it is made from local fields: the same bytes (and sha256) anywhere.
+// Fixed 1980-01-01 00:00 local time so fflate produces identical zip bytes/sha256 anywhere.
 const ZIP_TIME = new Date(1980, 0, 1, 0, 0, 0);
 
-// /info is what c3c asks for once per fetch, so it is counted, and the CDN must not answer it: the
-// script answers from its store instead (store.js). A .c3l never changes.
+// /info is counted once per fetch; CDN must not cache it (served from store.js instead).
 const INFO_CACHE = "no-store";
 const PAGE_CACHE = "public, max-age=60";
 const C3L_CACHE = "public, max-age=31536000, immutable";
@@ -48,15 +29,13 @@ const INFO_TTL = 5 * 60; // seconds an /info answer is reused without asking Git
 const DENY_TTL = 30 * 60; // seconds a repository that isn't a C3 library is refused without asking
 const MAX_REPO_KB = 200 * 1024; // GitHub's size of the repository (its git data)
 const MAX_ARCHIVE_BYTES = 40 * 1024 * 1024; // the archive of one commit, as downloaded
+const COMMITS = 100; // commits of the default branch listed as versions (GitHub's most per page)
 
-// Counting: one fetch per visitor (IP), library and hour. Counts gather in memory and go to the
-// database together, at most every COUNT_FLUSH_MS from each running copy of the script, so the
-// writes don't grow with the requests or the number of IPs they come from.
+// Counted once per IP/library/hour and flushed in batches to avoid per-request DB writes.
 const SEEN_TTL = 60 * 60;
 const COUNT_FLUSH_MS = 30 * 1000;
 
-// `env.db`, a @bunny.net/database-client connection, keeps the packages seen and their fetches;
-// without one (running locally) nothing is counted.
+// `env.db` (@bunny.net/database-client) stores packages and fetch counts; null in local runs.
 export async function handle(request, env = {}) {
 	const url = new URL(request.url);
 	if (request.method !== "GET" && request.method !== "HEAD") return text(405, "GET only\n");
@@ -106,17 +85,14 @@ class HttpError extends Error {
 	}
 }
 
-// A repository (or folder) that isn't a C3 library this registry serves: missing, without a
-// manifest, providing another name, or too big. Remembered for DENY_TTL.
+// Marker for non-C3 repos/folders (missing, no manifest, wrong provides, or too large); cached for DENY_TTL.
 class NotLibrary extends HttpError {
 	constructor(message, status = 404) {
 		super(status, message);
 	}
 }
 
-// The registry record of the library `name` in a source ({owner, repo, dir, origin}; dir is null
-// when the URL names no folder): the repository's tags, then its branches, as versions. It is a
-// library only if its manifest.json provides `name`.
+// Build and cache the registry record for `name` in `{owner, repo, dir, origin}`.
 async function info(source, name, env) {
 	check_source(source);
 	if (!NAME.test(name)) throw new HttpError(400, `invalid library name ${name}`);
@@ -143,21 +119,16 @@ async function info_uncached({ owner, repo, dir, origin }, name, env) {
 	if (meta.size > MAX_REPO_KB) {
 		throw new NotLibrary(`${owner}/${repo} is too big (${Math.round(meta.size / 1024)} MB; the limit is ${MAX_REPO_KB / 1024} MB)`, 413);
 	}
-	const [manifest, tags, branches] = await Promise.all([
+	const [manifest, tags, branches, commits] = await Promise.all([
 		find_manifest(owner, repo, dir, name, env),
 		github(`/repos/${owner}/${repo}/tags?per_page=100`, env),
 		github(`/repos/${owner}/${repo}/branches?per_page=100`, env),
+		github(`/repos/${owner}/${repo}/commits?sha=${encodeURIComponent(meta.default_branch)}&per_page=${COMMITS}`, env),
 	]);
 	dir = manifest.dir;
 	const base = `${origin}/github.com/${owner}/${repo}${dir ? "/" + dir : ""}`;
 	const updated = meta.pushed_at || meta.updated_at || new Date().toISOString();
-	const versions = {};
-	const add = (version, sha) => {
-		if (!VERSION.test(version) || versions[version]) return;
-		versions[version] = { url: `${base}/c3l/${sha}.c3l`, commit: sha, published: updated };
-	};
-	for (const t of tags) add(t.name, t.commit.sha);
-	for (const b of branches) add(b.name, b.commit.sha);
+	const versions = list_versions(base, tags, branches, commits, updated);
 	const tag_names = tags.map((t) => t.name).filter((n) => VERSION.test(n));
 	const latest = tag_names.sort(compare_versions).at(-1) ?? meta.default_branch;
 	if (!versions[latest]) throw new HttpError(404, `${owner}/${repo} has no tags or branches c3c can name`);
@@ -171,8 +142,20 @@ async function info_uncached({ owner, repo, dir, origin }, name, env) {
 	};
 }
 
-// The library's manifest.json on the repository's default branch, where `dir` says (null: the
-// root, else <name>.c3l/), which must provide `name`: { dir, provides }.
+// Collect versions (tags, then branches, then recent commits) without overwriting earlier names.
+export function list_versions(base, tags, branches, commits, updated) {
+	const versions = {};
+	const add = (version, sha, published = updated) => {
+		if (!VERSION.test(version) || versions[version]) return;
+		versions[version] = { url: `${base}/c3l/${sha}.c3l`, commit: sha, published };
+	};
+	for (const t of tags) add(t.name, t.commit.sha);
+	for (const b of branches) add(b.name, b.commit.sha);
+	for (const c of commits) add(c.sha, c.sha, c.commit?.committer?.date ?? updated);
+	return versions;
+}
+
+// Fetch manifest.json from the default branch (root or <name>.c3l/) and verify it provides `name`.
 async function find_manifest(owner, repo, dir, name, env) {
 	const dirs = dir === null ? ["", `${name}.c3l`] : [dir];
 	for (const d of dirs) {
@@ -194,7 +177,7 @@ async function find_manifest(owner, repo, dir, name, env) {
 	throw new NotLibrary(`${owner}/${repo} has no manifest.json ${where}: it is not a C3 library`);
 }
 
-// The "provides" of a manifest.json: JSON, or near enough (comments, trailing commas) for a regex.
+// Extract "provides" from manifest.json (tolerates comments and trailing commas).
 export function manifest_provides(text) {
 	try {
 		const p = JSON.parse(text).provides;
@@ -205,7 +188,7 @@ export function manifest_provides(text) {
 	return text.match(/"provides"\s*:\s*"([^"]+)"/)?.[1] ?? null;
 }
 
-// The source's folder of the repository at commit `sha` as a .c3l.
+// Build a deterministic .c3l zip for `dir` at commit `sha`.
 async function c3l({ owner, repo, dir, origin }, sha, env) {
 	check_source({ owner, repo, dir });
 	const key = `c3l:${owner}/${repo}/${dir}`.toLowerCase();
@@ -241,7 +224,7 @@ async function c3l({ owner, repo, dir, origin }, sha, env) {
 	});
 }
 
-// The body of `res`, refusing (NotLibrary, 413) one over `limit` bytes without reading the rest.
+// Read response body up to `limit` bytes, throwing NotLibrary (413) if exceeded.
 async function read_capped(res, limit, what) {
 	const too_big = () => new NotLibrary(`${what}'s archive is too big (the limit is ${limit / 1024 / 1024} MB)`, 413);
 	if (Number(res.headers.get("content-length")) > limit) throw too_big();
@@ -264,9 +247,7 @@ async function read_capped(res, limit, what) {
 	return out;
 }
 
-// GitHub's archive without its top folder (<repo>-<sha>/), dotfiles and symlinks (which it stores
-// as files holding their target), in a fixed order. With `dir`, only what is in that folder, as the
-// root.
+// Repack GitHub's zip: strip <repo>-<sha>/ (and `dir` if set), drop dotfiles/symlinks, sort entries.
 export function repack(zip, dir = "") {
 	const out = {};
 	const links = symlinks(zip);
@@ -282,8 +263,7 @@ export function repack(zip, dir = "") {
 	return out;
 }
 
-// The names of the symlinks in a zip: the entries made on Unix whose mode (the high half of the
-// external attributes in the central directory) is S_IFLNK. fflate doesn't expose the mode.
+// Return symlink entry names from Unix external attributes (S_IFLNK); fflate doesn't expose mode.
 function symlinks(zip) {
 	const links = new Set();
 	const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
