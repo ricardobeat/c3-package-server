@@ -3,6 +3,7 @@
 // Supported URL forms:
 //   https://<host>/github.com:<owner>/<repo>@<ref>
 //   https://<host>/github.com/<owner>/<repo>[/<folder>]:<owner>/<name>@<ref>
+//   "fetch-url": "https://<host>" with <owner>/<repo>[/<folder>][/<name>]@<ref> (see registry_root)
 //
 // Endpoints:
 //   GET .../info/<owner>/<name>               library metadata & versions
@@ -44,6 +45,7 @@ export async function handle(request, env = {}) {
 		if (path === "/" || path === "") return html(await home(url.host, env.db), PAGE_CACHE);
 		if (path === "/index.json") return json(await index(env.db, false), PAGE_CACHE);
 		if (path === "/github.com/index.json") return json(await index(env.db, true), PAGE_CACHE);
+		path = registry_root(path);
 		let m, source, rest;
 		if ((m = path.match(/^\/github\.com(\/(?:info|download)\/([^/]+)\/([^/@]+).*)$/))) {
 			// /github.com:<owner>/<repo>: the repository is the library's owner and name
@@ -76,6 +78,21 @@ export async function handle(request, env = {}) {
 		console.error(e);
 		return text(500, `error: ${e.message}\n`);
 	}
+}
+
+// With "fetch-url": "https://<host>" (or "https://<host>/github.com"), c3c asks for
+// /info/<namespace>/<name>, and a dependency's namespace can carry the repository:
+//   <owner>/<repo>                    -> /github.com/info/<owner>/<repo>
+//   <owner>/<repo>[/<folder>]/<name>  -> /github.com/<owner>/<repo>[/<folder>]/info/<owner>/<name>
+// Same for /download. Other paths are returned unchanged.
+export function registry_root(path) {
+	const m = path.match(/^(\/github\.com)?\/(info|download)\/([^/]+(?:\/[^/]+)+)$/);
+	if (!m) return path;
+	const parts = m[3].split("/");
+	if (parts.length === 2) return m[1] ? path : `/github.com${path}`;
+	const name = parts.pop(); // <name>, or <name>@<version> for /download
+	const [owner, repo, ...dir] = parts;
+	return `/github.com/${[owner, repo, ...dir].join("/")}/${m[2]}/${owner}/${name}`;
 }
 
 class HttpError extends Error {

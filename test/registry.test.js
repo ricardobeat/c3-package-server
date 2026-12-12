@@ -35,6 +35,20 @@ test("repack with a folder keeps only that folder, as the root", () => {
 	assert.deepEqual(Object.keys(repack(archive, "sokol.c3l")), ["c/sokol.c", "manifest.json", "sg.c3"]);
 });
 
+import { registry_root } from "../src/registry.js";
+
+test("registry_root: fetch-url at the host, the repository in the namespace", () => {
+	for (const prefix of ["", "/github.com"]) {
+		assert.equal(registry_root(`${prefix}/info/floooh/sokol-c3/sokol`), "/github.com/floooh/sokol-c3/info/floooh/sokol");
+		assert.equal(registry_root(`${prefix}/info/o/r/libs/x.c3l/x`), "/github.com/o/r/libs/x.c3l/info/o/x");
+		assert.equal(registry_root(`${prefix}/download/floooh/sokol-c3/sokol@main`), "/github.com/floooh/sokol-c3/download/floooh/sokol@main");
+		assert.equal(registry_root(`${prefix}/info/ricardobeat/drie`), "/github.com/info/ricardobeat/drie");
+	}
+	for (const path of ["/", "/index.json", "/info/x", "/github.com/floooh/sokol-c3/info/floooh/sokol", "/github.com/o/r/c3l/" + "a".repeat(40) + ".c3l"]) {
+		assert.equal(registry_root(path), path);
+	}
+});
+
 import { count, flush, manifest_provides } from "../src/registry.js";
 import * as store from "../src/store.js";
 
