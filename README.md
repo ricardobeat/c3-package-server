@@ -37,7 +37,7 @@ Running `c3c project fetch ricardobeat/drie floooh/sokol-c3/sokol` will unpack t
 > → With fetch-url set, you can fetch by bare name (`c3c project fetch drie sokol`) or by full name
 (`floooh/sokol-c3/sokol`), but `floooh/sokol` will not match.
 
-- **Versions**: repository tags, branches, and recent commits on the default branch. Latest is the highest tag, or the default branch if untagged.
+- **Versions**: repository tags, branches, and recent commits on the default branch. No version = main branch (not recommended).
 - **Packages**: deterministic `.c3l` zips of the library folder at a commit (dotfiles, symlinks, and `export-ignore` files excluded), so SHA-256 pinning works (`".../<repo>@v0.3:<sha256>"`).
 - **Home page**: lists fetched packages and fetch counts.
 

@@ -1,12 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { strToU8, zipSync, unzipSync } from "fflate";
-import { compare_versions, repack } from "../src/registry.js";
-
-test("versions sort numerically", () => {
-	const tags = ["v1.10.0", "v1.9.0", "v1.2", "v2.0.0-rc1", "v2.0.0"];
-	assert.deepEqual(tags.sort(compare_versions), ["v1.2", "v1.9.0", "v1.10.0", "v2.0.0-rc1", "v2.0.0"]);
-});
+import { repack } from "../src/registry.js";
 
 test("repack drops the top folder and dotfiles, and is the same every time", () => {
 	const archive = zipSync({

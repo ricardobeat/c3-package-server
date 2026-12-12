@@ -81,7 +81,7 @@ export async function handle(request, env = {}) {
 }
 
 // With "fetch-url": "https://<host>" (or "https://<host>/github.com"), c3c asks for
-// /info/<namespace>/<name>, and a dependency's namespace can carry the repository:
+// /info/<namespace>/<name>:
 //   <owner>/<repo>                    -> /github.com/info/<owner>/<repo>
 //   <owner>/<repo>[/<folder>]/<name>  -> /github.com/<owner>/<repo>[/<folder>]/info/<owner>/<name>
 // Same for /download. Other paths are returned unchanged.
@@ -146,9 +146,9 @@ async function info_uncached({ owner, repo, dir, origin }, name, env) {
 	const base = `${origin}/github.com/${owner}/${repo}${dir ? "/" + dir : ""}`;
 	const updated = meta.pushed_at || meta.updated_at || new Date().toISOString();
 	const versions = list_versions(base, tags, branches, commits, updated);
-	const tag_names = tags.map((t) => t.name).filter((n) => VERSION.test(n));
-	const latest = tag_names.sort(compare_versions).at(-1) ?? meta.default_branch;
-	if (!versions[latest]) throw new HttpError(404, `${owner}/${repo} has no tags or branches c3c can name`);
+	// A dependency without a version follows the default branch
+	const latest = meta.default_branch;
+	if (!versions[latest]) throw new HttpError(404, `${owner}/${repo} has no default branch c3c can name`);
 	return {
 		library: `${owner}/${repo}${dir ? "/" + dir : ""}`.toLowerCase(),
 		description: meta.description ?? "",
@@ -326,32 +326,6 @@ async function github(path, env) {
 // The visitor's address: bunny sets X-Real-IP (and a single-address X-Forwarded-For).
 function client_ip(request) {
 	return request.headers.get("x-real-ip") || request.headers.get("x-forwarded-for") || "unknown";
-}
-
-// Orders tags as versions: v1.10.0 after v1.9.0, v2.0.0-rc1 before v2.0.0; anything not
-// numeric sorts by text.
-export function compare_versions(a, b) {
-	const split = (s) => {
-		const [core, pre] = s.replace(/^v/i, "").split(/-(.*)/s);
-		return { core: core.split(/[.+]/), pre };
-	};
-	const va = split(a), vb = split(b);
-	const c = compare_parts(va.core, vb.core);
-	if (c || va.pre === vb.pre) return c;
-	if (va.pre === undefined) return 1;
-	if (vb.pre === undefined) return -1;
-	return compare_parts(va.pre.split("."), vb.pre.split("."));
-}
-
-function compare_parts(pa, pb) {
-	for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-		const x = pa[i] ?? "", y = pb[i] ?? "";
-		const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
-		if (nx && ny && +x !== +y) return +x - +y;
-		if (nx !== ny) return nx ? 1 : -1;
-		if (x !== y) return x < y ? -1 : 1;
-	}
-	return 0;
 }
 
 async function sha256_hex(bytes) {
