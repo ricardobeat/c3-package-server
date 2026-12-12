@@ -3,22 +3,39 @@
 A [bunny.net Edge Script](https://bunny.net/edge-scripting/) serving C3 libraries directly from GitHub via the `c3c fetch` / `c3c project fetch` protocol (c3c 0.8.6). The registry URL encodes the source repository:
 
 ```json
-"dependency-search-paths": ["lib"],
 "dependencies": [
     "https://c3.ricar.do/github.com:ricardobeat/drie@main",
     "https://c3.ricar.do/github.com/floooh/sokol-c3:floooh/sokol@main"
 ]
 ```
 
-Running `c3c project fetch ricardobeat/drie floooh/sokol` unpacks them into `lib/drie.c3l` and
-`lib/sokol.c3l`. `c3c` treats everything before the last `:` as the registry URL and checks the
-library name against `provides` in `manifest.json`.
-
 | Form | Library |
 |---|---|
 | `/github.com:<owner>/<repo>` | the repository `<owner>/<repo>`, which is the library `<repo>` (`manifest.json` at its root) |
 | `/github.com/<owner>/<repo>:<owner>/<name>` | the library `<name>` in the repository: at its root, or else in its folder `<name>.c3l/` |
 | `/github.com/<owner>/<repo>/<folder>:<owner>/<name>` | the library in that folder |
+
+Or set the registry once with `fetch-url` (`/github.com` is optional) and put the repository in
+the dependency name:
+
+```json
+"fetch-url": "https://c3.ricar.do",
+"dependencies": [
+    "ricardobeat/drie@main",
+    "floooh/sokol-c3/sokol@main"
+]
+```
+
+| Dependency | Library |
+|---|---|
+| `<owner>/<repo>` | the repository, as `/github.com:<owner>/<repo>` |
+| `<owner>/<repo>/<name>` | the library `<name>` in the repository, as `/github.com/<owner>/<repo>:<owner>/<name>` |
+| `<owner>/<repo>/<folder>/<name>` | the library in that folder |
+
+Running `c3c project fetch ricardobeat/drie floooh/sokol-c3/sokol` will unpack them into `lib/`.
+
+> → With fetch-url set, you can fetch by bare name (`c3c project fetch drie sokol`) or by full name
+(`floooh/sokol-c3/sokol`), but `floooh/sokol` will not match.
 
 - **Versions**: repository tags, branches, and recent commits on the default branch. Latest is the highest tag, or the default branch if untagged.
 - **Packages**: deterministic `.c3l` zips of the library folder at a commit (dotfiles, symlinks, and `export-ignore` files excluded), so SHA-256 pinning works (`".../<repo>@v0.3:<sha256>"`).
